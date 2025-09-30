@@ -1,50 +1,560 @@
 <!doctype html>
-<html>
+
+
+
+ <html lang="en">
 <head>
-  <meta charset="utf-8"/>
-  <title>Proxy Frontend</title>
+  <meta charset="utf-8" />
+  <title>Tower Defense — Buttons Labeled</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
   <style>
-    body { font-family: sans-serif; padding: 1rem; }
-    #iframeScreen { margin-top: 1rem; }
-    input { width: 70%; padding: .5rem; }
-    button { padding: .5rem; margin-left: .5rem; }
-    iframe { width: 100%; height: 80vh; border: 1px solid #ccc; }
+    :root{--ui-bg:#fff;--accent:#2b90ff}
+    html,body{height:100%;margin:0;font-family:system-ui,Arial;background:#eef5fb;display:flex;overflow:hidden}
+    #main {flex:1; display:flex; flex-direction:column}
+    #ui {display:flex; gap:12px; align-items:center; padding:10px; background:var(--ui-bg); box-shadow:0 2px 6px rgba(0,0,0,0.04)}
+    .panel{background:transparent;padding:4px 8px;border-radius:6px;color:#222}
+    button {padding:6px 10px;border-radius:6px;border:0;background:var(--accent);color:#fff;cursor:pointer}
+    button[disabled]{background:#9ec3ff;cursor:default}
+    #canvasWrap{flex:1; display:flex; justify-content:center; align-items:center; padding:12px}
+    canvas{background:linear-gradient(#dff0ff,#d6ecff); border:2px solid #28343a; border-radius:6px; cursor:crosshair}
+    #sidebar {width:260px; background:var(--ui-bg); border-left:1px solid #e6eef6; overflow:auto; display:flex; flex-direction:column}
+    #sidebarHeader {padding:10px;font-weight:700;border-bottom:1px solid #f0f6fb}
+    #towerList {overflow:auto; padding:8px; display:flex; flex-direction:column; gap:8px}
+    .tower-btn {display:flex; align-items:center; gap:8px; justify-content:space-between; padding:8px;border-radius:8px;border:1px solid #d0d7dd;background:#fff; cursor:pointer}
+    .tower-btn.selected {box-shadow:0 6px 18px rgba(43,144,255,0.12); outline:3px solid rgba(43,144,255,0.14)}
+    .tower-meta {font-size:12px;color:#666}
+    .tower-name {font-weight:700}
+    .tower-cost {background:#eef6ff;padding:2px 6px;border-radius:6px;font-size:12px;color:#1f6fd8}
+    #log{padding:10px;font-size:13px;color:#444;border-top:1px solid #f0f6fb}
+    .small{font-size:12px;color:#666}
+    #errorOverlay{position:fixed;left:10px;right:10px;top:10px;background:rgba(255,32,32,0.95);color:#fff;padding:12px;border-radius:8px;z-index:999;display:none;white-space:pre-wrap;overflow:auto;max-height:60vh}
   </style>
 </head>
 <body>
-  <h2>Enter a URL</h2>
-  <input id="urlInput" type="text" placeholder="https://example.com" />
-  <button id="openBtn">Open</button>
-  <button id="backBtn">Back</button>
-
-  <div id="iframeScreen">
-    <iframe id="proxyFrame"></iframe>
+  <div id="errorOverlay" role="alert" aria-live="assertive"></div>
+  
+  <div id="main">
+    <div id="ui">
+      <div class="panel">Money: <strong id="money">50</strong></div>
+      <div class="panel">Lives: <strong id="lives">10</strong></div>
+      <div class="panel">Wave: <strong id="wave">0</strong></div>
+      <div class="panel"><button id="startWaveBtn">Start Wave</button></div>
+      <div class="panel"><span class="small">Pick a tower from the right — click again to unselect.</span></div>
+    </div>
+    
+    <div id="canvasWrap">
+      <canvas id="game" width="1000" height="700" aria-label="tower defense canvas"></canvas>
+    </div>
+    
+    <div id="log">Starting gold: 50</div>
+  </div>
+  
+  <div id="sidebar">
+    <div id="sidebarHeader">Towers</div>
+    <div id="towerList" role="list"></div>
   </div>
 
 <script>
-const input = document.getElementById("urlInput");
-const btn = document.getElementById("openBtn");
-const backBtn = document.getElementById("backBtn");
-const frame = document.getElementById("proxyFrame");
-const iframeScreen = document.getElementById("iframeScreen");
-
-// REPLACE this with your Render backend URL
-const backend = "https://proxy-backend-95hw.onrender.com/proxy?url=";
-
-btn.onclick = () => {
-  const raw = input.value.trim();
-  if (!raw.startsWith("http")) {
-    alert("Must start with http:// or https://");
-    return;
+(function () {
+  const errOverlay = document.getElementById('errorOverlay');
+  function showError(msg){
+    errOverlay.style.display = 'block';
+    errOverlay.textContent = msg;
+    console.error(msg);
   }
-  frame.src = backend + encodeURIComponent(raw);
-  iframeScreen.style.display = "block";
-};
+  window.addEventListener('error', (ev) => {
+    const stack = (ev.error && ev.error.stack) ? ev.error.stack : `${ev.filename}:${ev.lineno}:${ev.colno}`;
+    showError(`Uncaught error: ${ev.message}\n${stack}`);
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    showError('Unhandled Rejection: ' + (ev.reason && (ev.reason.stack || ev.reason.message || JSON.stringify(ev.reason))));
+  });
 
-backBtn.onclick = () => {
-  frame.src = "";
-  iframeScreen.style.display = "none";
-};
+  try {
+    // ----- Core state -----
+    let money = 50;
+    let lives = 10;
+    let wave = 0;
+    const ENEMY_BASE_HP = 14;
+    const ENEMY_BASE_SPEED = 36;
+    const ENEMY_REWARD = 5;
+
+    // ----- Towers with damage values -----
+    const TOWERS = {
+      archer:  { id:'archer',  name:'Archer',  cost:20,  range:120, rate:1.6,  damage:8,  dmgType:'piercing', type:'proj' },
+      rapid:   { id:'rapid',   name:'Rapid',   cost:24,  range:90,  rate:4.0,  damage:4,   dmgType:'piercing', type:'proj' },
+      freezer: { id:'freezer', name:'Freezer', cost:28,  range:100, rate:0.9,  damage:1,   dmgType:'magic',    type:'slow', slowFactor:0.55, slowDuration:1800 },
+      poison:  { id:'poison',  name:'Poison',  cost:36,  range:110, rate:0.8,  damage:0,  dmgType:'magic',    type:'dot', dot:{dps:1,dur:6} },
+      cannon:  { id:'cannon',  name:'Cannon',  cost:40,  range:100, rate:0.9,  damage:10,  dmgType:'splash',   type:'proj', splash:50 },
+      flame:   { id:'flame',   name:'Flame',   cost:44,  range:140, rate:6.0,  damage:0,  dmgType:'magic',    type:'dot', dot:{dps:0.5,dur:2} },
+      arcane:  { id:'arcane',  name:'Arcane',  cost:48,  range:140, rate:2,  damage:5,  dmgType:'magic',    type:'proj' },
+      mortar:  { id:'mortar',  name:'Mortar',  cost:56,  range:200, rate:0.5, damage:20,  dmgType:'splash',   type:'proj', splash:100 },
+      tesla:   { id:'tesla',   name:'Tesla',   cost:76,  range:120, rate:1.2,  damage:4,  dmgType:'energy',   type:'chain', chain:{max:6,bounce:80} },
+      sniper:  { id:'sniper',  name:'Sniper',  cost:90,  range:300, rate:0.35, damage:45,  dmgType:'piercing', type:'proj' },
+      bombard: { id:'bombard', name:'Bombard', cost:110, range:100, rate:2, damage:8,  dmgType:'splash',   type:'proj', splash:50 },
+      rail:    { id:'rail',    name:'Railgun', cost:140, range:360, rate:0.2,  damage:70,  dmgType:'piercing', type:'proj' },
+      laser:   { id:'laser',   name:'Laser',   cost:80,  range:170, rate:10.0, damage:15,  dmgType:'energy',   type:'beam' }
+    };
+
+    // ----- Enemy types -----
+    const ENEMY_TYPES = {
+      basic:      { hpMul:1.0, speedMul:1.0, reward:ENEMY_REWARD, color:'#d9534f' },
+      fast:       { hpMul:0.7, speedMul:1.6, reward:6, color:'#f39c12' },
+      swarm:      { hpMul:0.5, speedMul:2.0, reward:3, color:'#f1c40f' },
+      tank:       { hpMul:3.0, speedMul:0.6, reward:12, color:'#8e44ad' },
+      armored:    { hpMul:2.5, speedMul:0.8, reward:10, color:'#7f8c8d', armor:0.35, resist:{piercing:0.8} },
+      regenerator:{ hpMul:1.5, speedMul:0.9, reward:9, color:'#16a085', healPerSec:2 },
+      shield:     { hpMul:2.0, speedMul:0.9, reward:10, color:'#2ecc71', shield:20 },
+      spectral:   { hpMul:1.2, speedMul:1.0, reward:8, color:'#5f27cd', resist:{energy:0.25} },
+      burrower:   { hpMul:1.4, speedMul:0.9, reward:9, color:'#c8d6e5', resist:{piercing:0.5, splash:0.6} },
+      splitter:   { hpMul:1.2, speedMul:1.2, reward:5, color:'#ff6b6b', splitOnDeath:true },
+      boss:       { hpMul:10.0,speedMul:0.5, reward:80, color:'#2c3e50', armor:0.25, healPerSec:5 }
+    };
+
+    // ----- DOM refs -----
+    const canvas = document.getElementById('game');
+    if (!canvas) throw new Error('#game canvas not found');
+    const ctx = canvas.getContext('2d');
+    const moneyEl = document.getElementById('money');
+    const livesEl = document.getElementById('lives');
+    const waveEl = document.getElementById('wave');
+    const startWaveBtn = document.getElementById('startWaveBtn');
+    const towerListEl = document.getElementById('towerList');
+    const logEl = document.getElementById('log');
+
+    // ----- Build sidebar (show name & damage, add title/data-name) -----
+    function buildTowerButtons(){
+      towerListEl.innerHTML = '';
+      Object.keys(TOWERS).forEach(key => {
+        const def = TOWERS[key];
+        const btn = document.createElement('button');
+        btn.className = 'tower-btn';
+        btn.dataset.type = key;
+        btn.dataset.name = def.name || def.id || key;
+        btn.title = def.name || def.id || key;
+        // Show name on left with damage, cost on right
+        btn.innerHTML = `<div style="display:flex;flex-direction:column;align-items:flex-start">
+                           <span class="tower-meta small":> ${def.name}</span>
+                         </div>
+                         <div class="tower-cost">${def.cost}g</div>`;
+        btn.addEventListener('click', () => {
+          if (selectedTowerType === key) {
+            selectedTowerType = null;
+            btn.classList.remove('selected');
+          } else {
+            Array.from(towerListEl.children).forEach(c => c.classList.remove('selected'));
+            btn.classList.add('selected');
+            selectedTowerType = key;
+          }
+        });
+        towerListEl.appendChild(btn);
+      });
+    }
+    buildTowerButtons();
+
+    // ----- Map path -----
+    const path = [
+      {x:40,y:80},
+      {x:40,y:520},
+      {x:260,y:520},
+      {x:260,y:200},
+      {x:560,y:200},
+      {x:560,y:520},
+      {x:940,y:520}
+    ];
+
+    // ----- State containers -----
+    const enemies = [];
+    const towers = [];
+    const bullets = [];
+
+    // ----- Utilities -----
+    function clamp(v,a,b){ return Math.max(a, Math.min(b, v)); }
+    function dist(a,b){ return Math.hypot(a.x-b.x, a.y-b.y); }
+    function pointToSegDist(p,a,b){ const vx=b.x-a.x, vy=b.y-a.y; const wx=p.x-a.x, wy=p.y-a.y; const c=(vx*wx+vy*wy)/(vx*vx+vy*vy); const t = clamp(c,0,1); const qx=a.x+vx*t, qy=a.y+vy*t; return Math.hypot(p.x-qx,p.y-qy); }
+
+    // unified damage
+    function applyDamage(enemy, dmg, dmgType='generic'){
+      const resist = (enemy.resistances && enemy.resistances[dmgType] !== undefined) ? enemy.resistances[dmgType] : 1.0;
+      const armor = enemy.armor || 0;
+      const effective = dmg * resist * (1 - armor);
+      enemy.hp -= effective;
+      return effective;
+    }
+
+    // ----- Spawn logic -----
+    function spawnEnemy(typeKey, hpMult=1){
+      const et = ENEMY_TYPES[typeKey] || ENEMY_TYPES.basic;
+      const hp = Math.round(ENEMY_BASE_HP * et.hpMul * hpMult);
+      enemies.push({
+        type:typeKey, hp, maxHp:hp,
+        speed: ENEMY_BASE_SPEED * et.speedMul * (1 + Math.random()*0.08),
+        pathIndex:0, t:0, x:path[0].x, y:path[0].y,
+        radius: 10 + Math.round((et.hpMul>1 ? 4 : 0) + Math.random()*3),
+        reward: et.reward, color: et.color,
+        armor: et.armor || 0, resistances: et.resist || et.resistances || {},
+        healPerSec: et.healPerSec || 0, shield: et.shield || 0,
+        splitOnDeath: !!et.splitOnDeath, slowFactor:1, slowUntil:0, status: []
+      });
+    }
+
+    function chooseEnemyTypeForWave(){
+      const w = wave;
+      const pool = [];
+      if (w < 3) pool.push('basic');
+      else if (w < 5) pool.push('basic','basic','fast');
+      else if (w < 7) pool.push('basic','fast','swarm');
+      else if (w < 9) pool.push('fast','swarm','tank','burrower');
+      else if (w < 11) pool.push('fast','swarm','tank','armored','regenerator');
+      else if (w < 15) pool.push('fast','swarm','tank','armored','regenerator','shield','spectral');
+      else pool.push('fast','swarm','tank','armored','regenerator','shield','spectral','splitter','boss');
+      return pool[Math.floor(Math.random()*pool.length)];
+    }
+
+    // ----- Placement / preview / sell -----
+    let selectedTowerType = 'archer';
+    let previewX = 0, previewY = 0, previewOnCanvas = false;
+    canvas.addEventListener('mousemove', (ev) => {
+      const r = canvas.getBoundingClientRect();
+      previewX = (ev.clientX - r.left) * (canvas.width / r.width);
+      previewY = (ev.clientY - r.top) * (canvas.height / r.height);
+      previewOnCanvas = true;
+    });
+    canvas.addEventListener('mouseleave', () => previewOnCanvas = false);
+
+    canvas.addEventListener('click', (ev) => {
+      const r = canvas.getBoundingClientRect();
+      const x = (ev.clientX - r.left) * (canvas.width / r.width);
+      const y = (ev.clientY - r.top) * (canvas.height / r.height);
+
+      // Sell
+      for (let i = towers.length - 1; i >= 0; i--) {
+        const t = towers[i];
+        if (Math.hypot(x - t.x, y - t.y) <= 18) {
+          const def = t.def || TOWERS[t.id];
+          const refund = Math.floor(def.cost * 0.5);
+          money += refund; moneyEl.textContent = money;
+          towers.splice(i, 1);
+          flashLog(`${def.name} sold for ${refund}g`); return;
+        }
+      }
+
+      // Place
+      if (!selectedTowerType) { flashLog('No tower selected'); return; }
+      const def = TOWERS[selectedTowerType];
+      if (!def) return;
+      if (money < def.cost) { flashLog('Not enough gold'); return; }
+      if (pointToSegDist({x,y}, path[0], path[path.length - 1]) < 22) { flashLog('Cannot place on path'); return; }
+      for (const t of towers) if (Math.hypot(t.x - x, t.y - y) < 30) { flashLog('Too close to another tower'); return; }
+      
+      towers.push({ 
+        id: def.id, 
+        x, y, 
+        def, 
+        range: def.range, 
+        rate: def.rate, 
+        damage: def.damage, 
+        cooldown: 0, 
+        angle: 0 
+      });
+      money -= def.cost; moneyEl.textContent = money;
+    });
+        
+    let waveRunning=false, toSpawn=0, spawnTimer=0;
+    startWaveBtn.addEventListener('click', () => {
+      if (waveRunning) return;
+      wave++; waveEl.textContent = wave;
+      toSpawn = 6 + Math.floor(wave * 1.5); spawnTimer = 0.2; waveRunning = true; startWaveBtn.disabled = true;
+      flashLog('Wave ' + wave + ' started');
+    });
+        
+    function chainDamage(towerDef, startTarget, damage){
+      const max = towerDef.chain.max || 3; const bounceR = towerDef.chain.bounce || 80;
+      const hit = []; let current = startTarget;
+      for (let i = 0; i < max && current; i++){
+        applyDamage(current, damage, towerDef.dmgType || 'energy');
+        hit.push(current);
+        let next=null, best=1e9;
+        for (const e of enemies){
+          if (hit.includes(e)) continue;
+          const d = Math.hypot(e.x - current.x, e.y - current.y);
+          if (d <= bounceR && d < best){ best=d; next=e; }
+        }
+        current = next;
+      }
+    }
+        
+    function update(dt, now){
+         
+      if (waveRunning && toSpawn > 0){
+        spawnTimer -= dt;
+        if (spawnTimer <= 0){
+          spawnTimer = 0.7 + Math.random()*0.6;
+          const typeKey = chooseEnemyTypeForWave();
+          spawnEnemy(typeKey, 1 + wave*0.06);
+          toSpawn--;
+        }
+      }
+      if (waveRunning && toSpawn === 0 && enemies.length === 0){
+        waveRunning = false;
+        startWaveBtn.disabled = false;
+        flashLog('Wave cleared!');
+      }
+
+      // enemies movement + regen
+      for (let i=enemies.length-1;i>=0;i--){
+        const e = enemies[i];
+        if (e.healPerSec && e.healPerSec > 0){
+          e.hp = Math.min(e.maxHp, e.hp + e.healPerSec * dt);
+        }
+        const nowMs = performance.now();
+        let effectiveSpeed = e.speed;
+        if (e.slowUntil > nowMs) effectiveSpeed *= e.slowFactor;
+        const segA = path[e.pathIndex];
+        const segB = path[e.pathIndex+1];
+        if (!segB){
+          enemies.splice(i,1);
+          lives -= 1;
+          livesEl.textContent = lives;
+          if (lives <= 0){ alert('Game over — you reached 0 lives.'); waveRunning = false; enemies.length = 0; }
+          continue;
+        }
+        const dx = segB.x - segA.x, dy = segB.y - segA.y;
+        const segLen = Math.hypot(dx,dy) || 1;
+        e.t += (effectiveSpeed * dt) / segLen;
+        if (e.t >= 1){ e.pathIndex++; e.t = 0; }
+        const a = path[e.pathIndex], b = path[e.pathIndex+1] || a;
+        e.x = a.x + (b.x - a.x) * e.t;
+        e.y = a.y + (b.y - a.y) * e.t;
+      }
+
+      // towers choose & rotate & shoot
+      for (const tw of towers){
+        let target = null, minD = 1e9;
+        for (const e of enemies){
+          const d = dist(e, tw);
+          if (d <= tw.range && d < minD){ minD=d; target = e; }
+        }
+        if (target) tw.angle = Math.atan2(target.y - tw.y, target.x - tw.x);
+        tw.cooldown -= dt;
+
+        if (tw.def.id === 'laser') continue;
+
+        if (tw.cooldown <= 0 && target){
+          const kind = (tw.def.id === 'freezer') ? 'freeze' : 'bullet';
+          bullets.push({
+            x: tw.x, y: tw.y,
+            target,
+            speed: 480,
+            damage: tw.damage,
+            kind,
+            owner: tw.def.id,
+            dmgType: tw.def.dmgType
+          });
+          tw.cooldown = 1 / tw.rate;
+        }
+      }
+
+      // laser DPS
+      for (const tw of towers.filter(t => t.def.id === 'laser')){
+        let target = null, minD = 1e9;
+        for (const e of enemies){
+          const d = dist(e, tw);
+          if (d <= tw.range && d < minD){ minD=d; target = e; }
+        }
+        if (target){
+          tw.angle = Math.atan2(target.y - tw.y, target.x - tw.x);
+          const dmg = tw.damage * dt; // damage is DPS
+          applyDamage(target, dmg, tw.def.dmgType);
+          if (target.hp <= 0){
+            const idx = enemies.indexOf(target);
+            if (idx !== -1){
+              enemies.splice(idx,1);
+              money += target.reward;
+              moneyEl.textContent = money;
+            }
+          }
+        }
+      }
+
+      // bullets movement + hit handling
+      for (let i=bullets.length-1;i>=0;i--){
+        const b = bullets[i];
+        if (!b.target || b.target.hp <= 0){ bullets.splice(i,1); continue; }
+        const dx = b.target.x - b.x, dy = b.target.y - b.y;
+        const d = Math.hypot(dx,dy) || 1;
+        const vx = (dx / d) * b.speed;
+        const vy = (dy / d) * b.speed;
+        b.x += vx * dt; b.y += vy * dt;
+        if (Math.hypot(b.x - b.target.x, b.y - b.target.y) < 8){
+          if (b.kind === 'freeze'){
+            b.target.slowFactor = (b.owner && TOWERS[b.owner] && TOWERS[b.owner].slowFactor) || 0.5;
+            b.target.slowUntil = performance.now() + ((b.owner && TOWERS[b.owner] && TOWERS[b.owner].slowDuration) || 1800);
+            applyDamage(b.target, b.damage, b.dmgType || 'magic');
+          } else {
+            applyDamage(b.target, b.damage, b.dmgType || 'piercing');
+          }
+          if (b.owner === 'cannon' || b.owner === 'mortar' || b.owner === 'bombard'){
+            const towerDef = TOWERS[b.owner];
+            const splash = towerDef.splash || 20;
+            for (const other of enemies){
+              if (other !== b.target){
+                const dd = Math.hypot(other.x - b.x, other.y - b.y);
+                if (dd <= splash){
+                  applyDamage(other, Math.max(1, Math.round(b.damage * 0.5)), 'splash');
+                }
+              }
+            }
+          }
+          if (b.owner === 'tesla'){
+            chainDamage(TOWERS.tesla, b.target, b.damage);
+          }
+          if (b.owner && TOWERS[b.owner] && TOWERS[b.owner].dot){
+            b.target.status = b.target.status || [];
+            b.target.status.push({ type:'dot', dps: TOWERS[b.owner].dot.dps, remaining: TOWERS[b.owner].dot.dur, dmgType: TOWERS[b.owner].dmgType || 'magic' });
+          }
+          bullets.splice(i,1);
+        }
+      }
+
+      // process DOTs and cleanup dead
+      for (let i=enemies.length-1;i>=0;i--){
+        const e = enemies[i];
+        if (e.status && e.status.length){
+          for (let si = e.status.length-1; si>=0; si--){
+            const s = e.status[si];
+            if (s.type === 'dot'){
+              applyDamage(e, s.dps * dt, s.dmgType);
+              s.remaining -= dt;
+              if (s.remaining <= 0) e.status.splice(si,1);
+            }
+          }
+        }
+        if (e.hp <= 0){
+          if (e.splitOnDeath) { spawnEnemy('swarm', 0.2); spawnEnemy('swarm', 0.2); }
+          money += e.reward || 0;
+          enemies.splice(i,1);
+        }
+      }
+      moneyEl.textContent = money;
+    }
+
+    function render(){
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+
+      // path
+      ctx.lineWidth = 36; ctx.lineCap = 'round'; ctx.strokeStyle = '#cde0e9';
+      ctx.beginPath(); ctx.moveTo(path[0].x,path[0].y); for (let i=1;i<path.length;i++) ctx.lineTo(path[i].x,path[i].y); ctx.stroke();
+      ctx.lineWidth = 2; ctx.strokeStyle = '#9fb6c6'; ctx.beginPath(); ctx.moveTo(path[0].x,path[0].y); for (let i=1;i<path.length;i++) ctx.lineTo(path[i].x,path[i].y); ctx.stroke();
+
+      // towers
+      const mouse = { x: previewX, y: previewY };
+      for (const tw of towers){
+        let color = '#6b4f3b';
+        if (tw.id === 'laser') color = '#2a7a7a';
+        if (tw.id === 'freezer') color = '#4a6fb0';
+        if (tw.id === 'sniper') color = '#333';
+        if (tw.id === 'cannon') color = '#777777';
+        ctx.fillStyle = color;
+        ctx.fillRect(tw.x-12, tw.y-12, 24, 24);
+        ctx.lineWidth = 3; ctx.strokeStyle = '#222'; ctx.strokeRect(tw.x-12, tw.y-12, 24, 24);
+
+        ctx.save(); ctx.translate(tw.x, tw.y); ctx.rotate(tw.angle || 0);
+        if (tw.id === 'laser') ctx.fillStyle = '#ffcc66', ctx.fillRect(8, -4, 12, 8);
+        else ctx.fillStyle = '#222', ctx.fillRect(8, -4, 16, 8);
+        ctx.restore();
+
+        const hoverDist = Math.hypot(mouse.x - tw.x, mouse.y - tw.y);
+        if (hoverDist <= 22){
+          ctx.beginPath(); ctx.arc(tw.x, tw.y, tw.range, 0, Math.PI*2);
+          ctx.fillStyle = 'rgba(120,180,255,0.06)'; ctx.fill();
+          ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(120,140,255,0.22)'; ctx.stroke();
+        }
+      }
+
+      // bullets
+      for (const b of bullets){
+        ctx.beginPath(); ctx.arc(b.x, b.y, 4, 0, Math.PI*2);
+        ctx.fillStyle = (b.kind === 'freeze') ? '#8fd0ff' : '#ffd166';
+        ctx.fill();
+      }
+
+      // laser beams
+      for (const tw of towers.filter(t=>t.def.type==='beam')){
+        let target=null, md=1e9;
+        for (const e of enemies){
+          const d = dist(e, tw);
+          if (d <= tw.range && d < md){ md=d; target=e; }
+        }
+        if (target){
+          ctx.strokeStyle = 'rgba(255,80,80,0.95)'; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.moveTo(tw.x, tw.y); ctx.lineTo(target.x, target.y); ctx.stroke();
+          ctx.fillStyle = 'rgba(255,180,100,0.9)'; ctx.beginPath(); ctx.arc(target.x, target.y, 6,0,Math.PI*2); ctx.fill();
+        }
+      }
+
+      // enemies
+      for (const e of enemies){
+        const hpw = Math.max(0, (e.hp / e.maxHp) * 30);
+        ctx.fillStyle = '#000'; ctx.fillRect(e.x-16, e.y-e.radius-12, 32, 6);
+        ctx.fillStyle = '#e74c3c'; ctx.fillRect(e.x-15, e.y-e.radius-11, hpw, 4);
+        ctx.fillStyle = e.color || '#d9534f';
+        ctx.beginPath(); ctx.arc(e.x, e.y, e.radius, 0, Math.PI*2); ctx.fill();
+        if (e.armor && e.armor > 0){
+          ctx.lineWidth = 2; ctx.strokeStyle = '#bdc3c7'; ctx.stroke();
+        } else {
+          ctx.lineWidth = 2; ctx.strokeStyle = '#381b1b'; ctx.stroke();
+        }
+        if (e.shield && e.shield > 0){
+          ctx.beginPath(); ctx.arc(e.x, e.y, e.radius + 6, 0, Math.PI*2); ctx.strokeStyle = 'rgba(100,180,255,0.6)'; ctx.lineWidth = 2; ctx.stroke();
+        }
+      }
+
+      // preview ghost
+      if (selectedTowerType && previewOnCanvas){
+        const def = TOWERS[selectedTowerType];
+        if (def){
+          ctx.beginPath(); ctx.arc(previewX, previewY, def.range, 0, Math.PI*2);
+          ctx.fillStyle = 'rgba(80,140,220,0.18)'; ctx.fill();
+          ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(80,140,220,0.28)'; ctx.stroke();
+          
+          ctx.save(); ctx.translate(previewX, previewY); ctx.globalAlpha = 0.4;
+          let color = '#6b4f3b';
+          if (def.id === 'laser') color = '#2a7a7a';
+          if (def.id === 'freezer') color = '#4a6fb0';
+          if (def.id === 'sniper') color = '#333';
+          if (def.id === 'cannon') color = '#777777';
+          ctx.fillStyle = color; ctx.fillRect(-12, -12, 24, 24);
+          ctx.fillStyle = '#222'; ctx.fillRect(8, -4, 16, 8);
+          ctx.globalAlpha = 1.0; ctx.restore();
+        }
+      }
+    }
+
+    // ----- Helpers & UI -----
+    function flashLog(msg, time=1800){ logEl.textContent = msg; setTimeout(()=>{ if (logEl.textContent === msg) logEl.textContent = 'Place towers and survive waves.'; }, time); }
+    window.addEventListener('keydown', e => { if (e.key === 'm') { money += 10; moneyEl.textContent = money; flashLog('+10 gold'); } });
+    setInterval(()=>{ moneyEl.textContent = money; livesEl.textContent = lives; waveEl.textContent = wave; }, 120);
+
+    window.__td = { TOWERS, ENEMY_TYPES, enemies, towers, bullets };
+
+    // ----- Start main loop AFTER definitions are complete -----
+    let last = performance.now();
+    function loop(now){
+      const dt = Math.min(0.05, (now - last) / 1000); last = now;
+      update(dt, now);
+      render();
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+
+  } catch (ex) {
+    const msg = `Initialization error: ${ex.message}\nStack:\n${ex.stack || 'no stack'}`;
+    errOverlay.style.display = 'block';
+    errOverlay.textContent = msg;
+    console.error(msg);
+  }
+})();
 </script>
 </body>
 </html>
