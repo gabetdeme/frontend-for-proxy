@@ -1,0 +1,50 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <title>Proxy Frontend</title>
+  <style>
+    body { font-family: sans-serif; padding: 1rem; }
+    #iframeScreen { margin-top: 1rem; }
+    input { width: 70%; padding: .5rem; }
+    button { padding: .5rem; margin-left: .5rem; }
+    iframe { width: 100%; height: 80vh; border: 1px solid #ccc; }
+  </style>
+</head>
+<body>
+  <h2>Enter a URL</h2>
+  <input id="urlInput" type="text" placeholder="https://example.com" />
+  <button id="openBtn">Open</button>
+  <button id="backBtn">Back</button>
+
+  <div id="iframeScreen">
+    <iframe id="proxyFrame"></iframe>
+  </div>
+
+<script>
+const input = document.getElementById("urlInput");
+const btn = document.getElementById("openBtn");
+const backBtn = document.getElementById("backBtn");
+const frame = document.getElementById("proxyFrame");
+const iframeScreen = document.getElementById("iframeScreen");
+
+// REPLACE this with your Render backend URL
+const backend = "https://your-backend.onrender.com/proxy?url=";
+
+btn.onclick = () => {
+  const raw = input.value.trim();
+  if (!raw.startsWith("http")) {
+    alert("Must start with http:// or https://");
+    return;
+  }
+  frame.src = backend + encodeURIComponent(raw);
+  iframeScreen.style.display = "block";
+};
+
+backBtn.onclick = () => {
+  frame.src = "";
+  iframeScreen.style.display = "none";
+};
+</script>
+</body>
+</html>
